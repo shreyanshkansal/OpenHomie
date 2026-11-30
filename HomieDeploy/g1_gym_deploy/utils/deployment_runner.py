@@ -45,7 +45,7 @@ class DeploymentRunner:
                 agent.get_obs()
                 joint_pos = agent.dof_pos[:12]
                 final_goal = np.array([-0.1000,  0.0000,  0.0000,  0.3000, -0.2000,  0.0000, -0.1000,  0.0000,
-                    0.0000,  0.3000, -0.2000,  0.0000], dtype=np.float)
+                    0.0000,  0.3000, -0.2000,  0.0000], dtype=np.float64)
 
                 print(f"About to calibrate; the robot will stand [Press R2 to calibrate]")
                 while wait:
@@ -110,7 +110,7 @@ class DeploymentRunner:
                 # bad orientation emergency stop
                 rpy = self.agents[self.control_agent_name].se.get_rpy()
                 if abs(rpy[0]) > 1.6 or abs(rpy[1]) > 1.6:
-                    self.calibrate(wait=False, low=True)
+                    control_obs = self.calibrate(wait=False)['obs_history']
 
                 if self.command_profile.state_estimator.right_lower_right_switch_pressed:
                     control_obs = self.calibrate(wait=False)['obs_history']

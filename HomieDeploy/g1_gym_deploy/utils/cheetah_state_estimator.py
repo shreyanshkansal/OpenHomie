@@ -92,6 +92,7 @@ class StateEstimator:
         self.timeuprev = time.time()
         self.command = np.zeros(4)
         self.command[3] = 0.74
+        self.pedal_active = False  # becomes True once the HOMIE cockpit publishes pedal_command
         
 
     def get_gravity_vector(self):
@@ -103,19 +104,21 @@ class StateEstimator:
         return self.euler
 
     def get_command(self):
+        # HOMIE cockpit connected: use its pedal commands.
+        if self.pedal_active:
+            return self.command
 
-        # cmd_x = 0.6 * self.left_stick[1]
-        # cmd_y = -0.5 * self.left_stick[0]
-
-        # cmd_yaw = -0.8 * self.right_stick[0]
-        # cmd_height = 0.74 - 0.54 * self.right_stick[1]
-
-        # # if np.abs(cmd_x) < 0.1 and np.abs(cmd_y) < 0.1 and np.abs(cmd_yaw) < 0.1:
-        # #     return np.array([0.0, 0.0, 0.0, 0.68])
-
-
-        return self.command
-        # return np.array([cmd_x, cmd_y, cmd_yaw, cmd_height])
+        # No cockpit: drive with the stock Unitree joystick.
+        # Left stick: forward/back + strafe. Right stick X: turn. Height fixed at normal standing.
+        def dz(v, d=0.1):
+            return 0.0 if abs(v) < d else v
+        lx, ly = dz(self.left_stick[0]), dz(self.left_stick[1])
+        rx = dz(self.right_stick[0])
+        cmd_x = 0.6 * ly
+        cmd_y = -0.5 * lx
+        cmd_yaw = -0.8 * rx
+        cmd_height = 0.74
+        return np.array([cmd_x, cmd_y, cmd_yaw, cmd_height])
 
     def get_buttons(self):
         return self.right_lower_right_switch
@@ -175,6 +178,7 @@ class StateEstimator:
     def _pedal_command_cb(self, channel, data):
         msg = command_lcmt.decode(data)
         self.command = msg.command
+        self.pedal_active = True
 
     def poll(self, cb=None):
         t = time.time()

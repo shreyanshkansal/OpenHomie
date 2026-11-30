@@ -18,7 +18,7 @@ lc = lcm.LCM("udpm://239.255.76.67:7667?ttl=255")
 
 def load_and_run_policy():
     # load trained policy
-    ckpt_path = "/home/unitree/deploy/deploy.onnx"
+    ckpt_path = os.environ.get("HOMIE_POLICY", str(pathlib.Path(__file__).resolve().parents[2] / "deploy.onnx"))
 
     se = StateEstimator(lc)
 
