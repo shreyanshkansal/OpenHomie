@@ -57,7 +57,7 @@ class StateEstimator:
 
         self.lc = lc
         # os.environ["LCM_DEFAULT_URL"] = "wlan0"
-        # self.new_lcm = lcm.LCM("udpm://239.255.76.67:7667?ttl=255")
+        # self.new_lcm = lcm.LCM("udpm://239.255.76.67:7667?ttl=0")
         self.num_dofs = 27
         self.joint_pos = np.zeros(self.num_dofs+2)
         self.joint_vel = np.zeros(self.num_dofs+2)
@@ -212,6 +212,6 @@ class StateEstimator:
 if __name__ == "__main__":
     import lcm
 
-    lc = lcm.LCM("udpm://239.255.76.67:7667?ttl=255")
+    lc = lcm.LCM("udpm://239.255.76.67:7667?ttl=0")
     se = StateEstimator(lc)
     se.poll()

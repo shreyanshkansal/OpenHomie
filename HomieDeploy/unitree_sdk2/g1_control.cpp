@@ -6,6 +6,11 @@
 #include <shared_mutex>
 #include <lcm/lcm-cpp.hpp>
 #include <thread>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstring>
+#include <unistd.h>
 
 // DDS
 #include <unitree/robot/channel/channel_publisher.hpp>
@@ -99,6 +104,34 @@ std::array<float, G1_NUM_MOTOR> Kd{
     4, 4, 4, 1, 0.5, 0.5, 0.5   // arms
 };
 
+// ---------------------------------------------------------------------------
+// E-STOP. Latched: once tripped, every motor gets kp = 0, kd = kEstopKd (damping,
+// the robot goes limp) until g1_control is restarted. Triggers:
+//   - L2+B or Select on the remote
+//   - Ctrl-C, SIGTERM or SIGHUP (e.g. the SSH session drops)
+//   - pelvis roll or pitch past kEstopTiltRad
+//   - no "pd_plustau_targets" for kCommandTimeoutSec once deploy_policy.py has started
+//     sending (it crashed, hung, or was stopped)
+// ---------------------------------------------------------------------------
+constexpr float kEstopKd = 8.0f;             // damping Unitree's own G1 examples use
+constexpr double kEstopTiltRad = 1.0;        // ~57 deg
+constexpr double kCommandTimeoutSec = 0.3;   // policy sends at 50 Hz, so ~15 missed messages
+constexpr uint16_t kKeySelect = 1u << 3;     // remote key bits (same order as advanced_gamepad.hpp)
+constexpr uint16_t kKeyL2 = 1u << 5;
+constexpr uint16_t kKeyB = 1u << 9;
+
+static std::atomic<bool> g_shutdown_requested{false};
+static void HandleShutdownSignal(int) { g_shutdown_requested = true; }
+
+static int64_t NowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static bool IsEstopCombo(uint16_t keys) {
+  return ((keys & kKeyL2) && (keys & kKeyB)) || (keys & kKeySelect);
+}
+
 
 enum PRorAB { PR = 0, AB = 1 };
 
@@ -182,7 +215,7 @@ class G1Control {
   lcm::LCM _simpleLCM;
   std::thread _simple_LCM_thread;
   bool _firstRun;
-  bool _firstCommandReceived;
+  std::atomic<bool> _firstCommandReceived{false};
   state_estimator_lcmt body_state_simple = {0};
   body_control_data_lcmt joint_state_simple = {0};
   pd_tau_targets_lcmt joint_command_simple = {0};
@@ -193,13 +226,31 @@ class G1Control {
   ChannelSubscriberPtr<unitree_go::msg::dds_::WirelessController_> joystick_subscriber;
   std::mutex joystick_mutex;
 
+  // e-stop / remote state
+  bool dry_run_;
+  std::atomic<bool> estop_{false};
+  std::atomic<int64_t> last_command_ns_{0};
+  std::atomic<int64_t> last_wc_msg_ns_{0};
+  std::array<uint8_t, 40> remote_raw_{};  // LowState.wireless_remote, guarded by joystick_mutex
+
  public:
-  G1Control(std::string networkInterface)
+  void TriggerEstop(const char *reason) {
+    if (!estop_.exchange(true)) {
+      std::cout << "\n*** E-STOP: " << reason
+                << " -> all motors in damping (kp=0). Restart g1_control to recover. ***\n"
+                << std::endl;
+    }
+  }
+
+  G1Control(std::string networkInterface, bool dry_run)
       : time_(0.0),
         control_dt_(0.005),
         duration_(3.0),
         mode_(PR),
-        mode_machine_(0) {
+        mode_machine_(0),
+        dry_run_(dry_run) {
+    if (dry_run_)
+      std::cout << "DRY RUN: reading the robot and running all checks, but sending NO motor commands." << std::endl;
     ChannelFactory::Instance()->Init(0, networkInterface);
 
     // create publisher
@@ -232,7 +283,6 @@ class G1Control {
     _simpleLCM.subscribe("pd_plustau_targets", &G1Control::handleActionLCM, this);
     _simpleLCM.subscribe("arm_action", &G1Control::handleArmLCM, this);
     _simple_LCM_thread = std::thread(&G1Control::_simpleLCMThread, this);
-    _firstCommandReceived = false;
 
     // todo: set nominal pose
   }
@@ -241,7 +291,23 @@ class G1Control {
     {
         std::lock_guard<std::mutex> lock(joystick_mutex);
         joystick_msg = *(unitree_go::msg::dds_::WirelessController_ *)message;
+        last_wc_msg_ns_ = NowNs();
     }
+
+  // LowState.wireless_remote layout (as in Unitree's unitree_rl_gym G1 deploy):
+  // bytes 2-3 keys, 4-7 lx, 8-11 rx, 12-15 ry, 20-23 ly.
+  static unitree_go::msg::dds_::WirelessController_ DecodeLowStateRemote(const std::array<uint8_t, 40> &d) {
+    unitree_go::msg::dds_::WirelessController_ m;
+    uint16_t keys;
+    float lx, rx, ry, ly;
+    std::memcpy(&keys, &d[2], sizeof(keys));
+    std::memcpy(&lx, &d[4], sizeof(lx));
+    std::memcpy(&rx, &d[8], sizeof(rx));
+    std::memcpy(&ry, &d[12], sizeof(ry));
+    std::memcpy(&ly, &d[20], sizeof(ly));
+    m.keys(keys); m.lx(lx); m.ly(ly); m.rx(rx); m.ry(ry);
+    return m;
+  }
 
   void _simpleLCMThread(){
     while(true){
@@ -253,6 +319,7 @@ class G1Control {
     (void) rbuf;
     (void) chan;
     joint_command_simple = *msg;
+    last_command_ns_ = NowNs();  // must be set before _firstCommandReceived (watchdog reads both)
 
     if (_firstCommandReceived == false){
       _firstCommandReceived = true;
@@ -293,6 +360,12 @@ class G1Control {
     }
     motor_state_buffer_.SetData(ms_tmp);
 
+    // remote state (the only remote source in debug mode; rt/wirelesscontroller is silent there)
+    {
+      std::lock_guard<std::mutex> lock(joystick_mutex);
+      std::memcpy(remote_raw_.data(), low_state.wireless_remote().data(), remote_raw_.size());
+    }
+
     // get imu state
     ImuState imu_tmp;
     imu_tmp.omega = low_state.imu_state().gyroscope();
@@ -310,6 +383,7 @@ class G1Control {
   }
 
   void LowCommandWriter() {
+    if (dry_run_) return;
     unitree_hg::msg::dds_::LowCmd_ dds_low_command;
     dds_low_command.mode_pr() = mode_;
     dds_low_command.mode_machine() = mode_machine_;
@@ -335,7 +409,18 @@ class G1Control {
   void JoystickStep() {
     {
       std::lock_guard<std::mutex> lock(joystick_mutex);
-      gamepad.Update(joystick_msg);
+      unitree_go::msg::dds_::WirelessController_ ls_remote = DecodeLowStateRemote(remote_raw_);
+      bool wc_fresh = NowNs() - last_wc_msg_ns_ < 500000000LL;
+
+      // E-stop combo from either remote source.
+      if (IsEstopCombo(ls_remote.keys()) || (wc_fresh && IsEstopCombo(joystick_msg.keys())))
+        TriggerEstop("L2+B or Select pressed on the remote");
+
+      // Sticks/R2: rt/wirelesscontroller if it is being published, otherwise LowState's copy.
+      if (wc_fresh)
+        gamepad.Update(joystick_msg);
+      else
+        gamepad.Update(ls_remote);
     }
 
     rc_command.left_stick[0] = gamepad.lx;
@@ -414,7 +499,28 @@ class G1Control {
 
           // std::cout << arm_action_simple.act[6] << std::endl;
       }
-      
+
+      // ---- E-STOP checks (see top of file) ----
+      if (g_shutdown_requested)
+        TriggerEstop("Ctrl-C / SIGTERM / SIGHUP");
+      if (_firstCommandReceived &&
+          NowNs() - last_command_ns_ > static_cast<int64_t>(kCommandTimeoutSec * 1e9))
+        TriggerEstop("no policy command for 0.3 s (deploy_policy.py stopped, crashed or hung)");
+      const std::shared_ptr<const ImuState> imu_chk = imu_state_buffer_.GetData();
+      if (imu_chk && (std::fabs(imu_chk->rpy.at(0)) > kEstopTiltRad ||
+                      std::fabs(imu_chk->rpy.at(1)) > kEstopTiltRad))
+        TriggerEstop("pelvis tilt past 1.0 rad");
+
+      if (estop_) {
+        for (int i = 0; i < G1_NUM_MOTOR; ++i) {
+          motor_command_tmp.q_target.at(i) = 0.0;
+          motor_command_tmp.dq_target.at(i) = 0.0;
+          motor_command_tmp.kp.at(i) = 0.0;
+          motor_command_tmp.kd.at(i) = kEstopKd;
+          motor_command_tmp.tau_ff.at(i) = 0.0;
+        }
+      }
+
       motor_command_buffer_.SetData(motor_command_tmp);
     }
   }
@@ -422,11 +528,25 @@ class G1Control {
 
 int main(int argc, char const *argv[]) {
   if (argc < 2) {
-    std::cout << "Usage: G1 Whole-body Control Deployment w/o hands" << std::endl;
+    std::cout << "Usage: ./g1_control <network_interface> [--dry-run]" << std::endl;
     exit(0);
   }
   std::string networkInterface = argv[1];
-  G1Control custom(networkInterface);
-  while (true) usleep(20000);
-  return 0;
+  bool dry_run = argc > 2 && std::string(argv[2]) == "--dry-run";
+
+  std::signal(SIGINT, HandleShutdownSignal);
+  std::signal(SIGTERM, HandleShutdownSignal);
+  std::signal(SIGHUP, HandleShutdownSignal);
+
+  G1Control custom(networkInterface, dry_run);
+  std::cout << "E-stop armed: L2+B or Select, Ctrl-C, tilt > 1.0 rad, or 0.3 s without policy commands." << std::endl;
+  while (!g_shutdown_requested) usleep(20000);
+
+  // Make sure damping goes out before exiting (the control loop sees the flag too).
+  custom.TriggerEstop("Ctrl-C / SIGTERM / SIGHUP");
+  usleep(500000);
+  std::cout << (dry_run ? "g1_control exiting (dry run: no motor commands were sent)."
+                        : "g1_control exiting; last command sent to the motors was damping.")
+            << std::endl;
+  std::_Exit(0);  // skip destructors: the LCM thread is never joined
 }

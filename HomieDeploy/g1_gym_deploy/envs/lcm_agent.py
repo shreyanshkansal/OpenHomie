@@ -8,7 +8,7 @@ from lcm_types.pd_tau_targets_lcmt import pd_tau_targets_lcmt
 from lcm_types.arm_action_lcmt import arm_action_lcmt
 from utils.command_profile import RCControllerProfile
 from lcm_types.body_record_lcmt import body_record_lcmt
-lc = lcm.LCM("udpm://239.255.76.67:7667?ttl=255")
+lc = lcm.LCM("udpm://239.255.76.67:7667?ttl=0")
 
 
 class LCMAgent():

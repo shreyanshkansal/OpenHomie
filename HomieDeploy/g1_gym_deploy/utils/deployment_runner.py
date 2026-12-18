@@ -37,6 +37,18 @@ class DeploymentRunner:
         self.command_profile = command_profile
 
 
+    def _hold_until_r2(self, agent, cal_action):
+        """Re-send the hold pose at 50 Hz until R2 is pressed.
+
+        g1_control damps all motors if commands stop for 0.3 s, so a wait must keep publishing.
+        """
+        se = self.command_profile.state_estimator
+        hold = torch.from_numpy(cal_action[0:1, :])
+        while not se.right_lower_right_switch_pressed:
+            agent.env.publish_action(hold)
+            time.sleep(0.02)
+        se.right_lower_right_switch_pressed = False
+
     def calibrate(self, wait=True):
         # first, if the robot is not in nominal pose, move slowly to the nominal pose
         for agent_name in self.agents.keys():
@@ -69,10 +81,7 @@ class DeploymentRunner:
                     time.sleep(0.05)
 
                 print("Starting pose calibrated [Press R2 to start controller]")
-                while True:
-                    if self.command_profile.state_estimator.right_lower_right_switch_pressed:
-                        self.command_profile.state_estimator.right_lower_right_switch_pressed = False
-                        break
+                self._hold_until_r2(agent, cal_action)
 
                 for agent_name in self.agents.keys():
                     obs = self.agents[agent_name].reset()
@@ -113,12 +122,10 @@ class DeploymentRunner:
                     control_obs = self.calibrate(wait=False)['obs_history']
 
                 if self.command_profile.state_estimator.right_lower_right_switch_pressed:
+                    # R2 while running: go back to the stand pose and hold it until R2 is pressed again.
+                    # (Holding keeps sending commands, so g1_control's 0.3 s watchdog doesn't trip.)
+                    self.command_profile.state_estimator.right_lower_right_switch_pressed = False
                     control_obs = self.calibrate(wait=False)['obs_history']
-                    time.sleep(1)
-                    self.command_profile.state_estimator.right_lower_right_switch_pressed = False
-                    while not self.command_profile.state_estimator.right_lower_right_switch_pressed:
-                        time.sleep(0.01)
-                    self.command_profile.state_estimator.right_lower_right_switch_pressed = False
 
             # finally, return to the nominal pose
             control_obs = self.calibrate(wait=False)
