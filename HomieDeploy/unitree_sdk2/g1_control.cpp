@@ -15,6 +15,7 @@
 // DDS
 #include <unitree/robot/channel/channel_publisher.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
+#include <unitree/robot/b2/motion_switcher/motion_switcher_client.hpp>
 
 // IDL
 #include <unitree/idl/hg/LowCmd_.hpp>
@@ -249,9 +250,9 @@ class G1Control {
         mode_(PR),
         mode_machine_(0),
         dry_run_(dry_run) {
+    (void)networkInterface;  // ChannelFactory is initialised in main(), before the mode check
     if (dry_run_)
       std::cout << "DRY RUN: reading the robot and running all checks, but sending NO motor commands." << std::endl;
-    ChannelFactory::Instance()->Init(0, networkInterface);
 
     // create publisher
     lowcmd_publisher_.reset(
@@ -526,13 +527,85 @@ class G1Control {
   }
 };
 
+// ---------------------------------------------------------------------------
+// Unitree's built-in motion controller (mode "ai" etc.) must be off before we send
+// low-level commands, or both controllers drive the motors and the robot shakes.
+// This is what the remote's debug-mode sequence (L2+R2) does; here it is done in
+// software, the same way Unitree's own G1 low-level examples do it.
+// Releasing makes a robot that relies on the built-in controller go limp, so we ask first.
+// Returns true when it is safe to continue.
+// ---------------------------------------------------------------------------
+static bool EnsureBuiltInControllerReleased(bool dry_run) {
+  unitree::robot::b2::MotionSwitcherClient msc;
+  msc.SetTimeout(5.0f);
+  msc.Init();
+
+  std::string form, name;
+  int32_t ret = msc.CheckMode(form, name);
+  if (ret != 0) {
+    std::cout << "Could not ask the robot which motion mode is active (CheckMode returned " << ret << ").\n"
+              << "Not starting, to avoid fighting Unitree's built-in controller.\n"
+              << "If you have confirmed debug mode another way, rerun with --skip-mode-check." << std::endl;
+    return dry_run;  // a dry run sends nothing, so it may continue
+  }
+  if (name.empty()) {
+    std::cout << "Built-in controller is off (debug mode). OK." << std::endl;
+    return true;
+  }
+
+  std::cout << "Unitree's built-in controller is ACTIVE (mode \"" << name << "\")." << std::endl;
+  if (dry_run) {
+    std::cout << "DRY RUN: leaving it on. A real run would ask to switch it off first." << std::endl;
+    return true;
+  }
+
+  std::cout << "It must be switched off before g1_control can drive the motors.\n"
+            << "The robot will go LIMP when it is switched off. It must be hanging on the gantry.\n"
+            << "Type y and press Enter to switch it off, anything else to quit: " << std::flush;
+  std::string answer;
+  if (!std::getline(std::cin, answer) || (answer != "y" && answer != "Y")) {
+    std::cout << "Not switching it off. Exiting without sending any motor commands." << std::endl;
+    return false;
+  }
+
+  for (int attempt = 1; attempt <= 5; ++attempt) {
+    ret = msc.ReleaseMode();
+    if (ret != 0) std::cout << "  attempt " << attempt << ": ReleaseMode returned " << ret << std::endl;
+    sleep(3);
+    if (msc.CheckMode(form, name) == 0 && name.empty()) {
+      std::cout << "Built-in controller switched off (debug mode). OK." << std::endl;
+      return true;
+    }
+    std::cout << "  attempt " << attempt << ": still active (\"" << name << "\")" << std::endl;
+  }
+  std::cout << "FAILED to switch off the built-in controller. Exiting without sending any motor commands.\n"
+            << "Try the remote's debug-mode sequence (L2+R2), or reboot the robot." << std::endl;
+  return false;
+}
+
 int main(int argc, char const *argv[]) {
   if (argc < 2) {
-    std::cout << "Usage: ./g1_control <network_interface> [--dry-run]" << std::endl;
+    std::cout << "Usage: ./g1_control <network_interface> [--dry-run] [--skip-mode-check]" << std::endl;
     exit(0);
   }
   std::string networkInterface = argv[1];
-  bool dry_run = argc > 2 && std::string(argv[2]) == "--dry-run";
+  bool dry_run = false, skip_mode_check = false;
+  for (int i = 2; i < argc; ++i) {
+    std::string a = argv[i];
+    if (a == "--dry-run") dry_run = true;
+    else if (a == "--skip-mode-check") skip_mode_check = true;
+    else {
+      std::cout << "Unknown option: " << a << "\nUsage: ./g1_control <network_interface> [--dry-run] [--skip-mode-check]" << std::endl;
+      exit(1);
+    }
+  }
+
+  ChannelFactory::Instance()->Init(0, networkInterface);
+
+  // Before installing our signal handlers, so Ctrl-C at the prompt simply quits.
+  // Nothing has been sent to the motors at this point.
+  if (!skip_mode_check && !EnsureBuiltInControllerReleased(dry_run))
+    return 1;
 
   std::signal(SIGINT, HandleShutdownSignal);
   std::signal(SIGTERM, HandleShutdownSignal);
