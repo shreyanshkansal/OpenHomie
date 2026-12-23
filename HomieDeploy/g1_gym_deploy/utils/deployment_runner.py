@@ -8,6 +8,10 @@ import torch
 
 
 class DeploymentRunner:
+    # Policy handoff after every calibrate(): the policy's delta (0.25 * action) is blended in
+    # over HANDOFF_BLEND_STEPS policy steps (5 = 0.1 s at 50 Hz). See run().
+    HANDOFF_BLEND_STEPS = 5
+
     def __init__(self, experiment_name="unnamed", se=None):
         self.agents = {}
         self.policy = None
@@ -109,12 +113,23 @@ class DeploymentRunner:
 
         # now, run control loop
 
+        # Blend the policy in after every calibrate(), so the leg targets don't jump from the
+        # stand pose to the policy's pose in one step: target = stand pose + alpha * 0.25 * action,
+        # alpha = 1/(N+1), ..., N/(N+1), then 1, with N = HANDOFF_BLEND_STEPS.
+        # MuJoCo: peak leg torque at the handoff 59 -> 27 N*m with N = 5 (0.1 s). Keep it short:
+        # the policy needs its full output to balance, and blends of 0.3 s or more let the robot
+        # lean back and then spike as hard as no blend.
+        handoff_i = 0
+
         try:
             for i in range(max_steps):
 
                 action = self.policy(control_obs)
+                n = self.HANDOFF_BLEND_STEPS
+                blend = (handoff_i + 1) / (n + 1) if handoff_i < n else 1.0
+                handoff_i += 1
                 for agent_name in self.agents.keys():
-                    obs = self.agents[agent_name].step(action)
+                    obs = self.agents[agent_name].step(action, blend=blend)
 
                     if agent_name == self.control_agent_name:
                         control_obs = obs['obs_history']
@@ -123,12 +138,14 @@ class DeploymentRunner:
                 rpy = self.agents[self.control_agent_name].se.get_rpy()
                 if abs(rpy[0]) > 1.6 or abs(rpy[1]) > 1.6:
                     control_obs = self.calibrate(wait=False)['obs_history']
+                    handoff_i = 0
 
                 if self.command_profile.state_estimator.right_lower_right_switch_pressed:
                     # R2 while running: go back to the stand pose and hold it until R2 is pressed again.
                     # (Holding keeps sending commands, so g1_control's 0.3 s watchdog doesn't trip.)
                     self.command_profile.state_estimator.right_lower_right_switch_pressed = False
                     control_obs = self.calibrate(wait=False)['obs_history']
+                    handoff_i = 0
 
             # finally, return to the nominal pose
             control_obs = self.calibrate(wait=False)

@@ -13,8 +13,8 @@ class HistoryWrapper:
         self.obs_history = torch.zeros(self.env.num_envs, self.num_obs_history, dtype=torch.float,
                                        device=self.env.device, requires_grad=False)
 
-    def step(self, action):
-        obs = self.env.step(action)
+    def step(self, action, **kwargs):
+        obs = self.env.step(action, **kwargs)
         self.obs_history = torch.cat((self.obs_history[:, self.env.num_obs:], obs), dim=-1)
         return {'obs': obs, 'obs_history': self.obs_history}
 

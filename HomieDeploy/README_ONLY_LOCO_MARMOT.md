@@ -116,7 +116,7 @@ are **absolute joint angles**, not deltas. Only the targets change between phase
 | `g1_control` start, first 3 s | glide from the current angles to the zero pose | same |
 | Before the first R2 | hold the zero pose (`g1_control` alone; the policy script only reads) | hold 0 |
 | First R2 (`calibrate()`) | step to the stand pose, at most 0.05 rad every 0.05 s, then hold it | hold 0 |
-| Second R2 | policy at 50 Hz: target = action × 0.25 + stand pose | hold 0 |
+| Second R2 | policy at 50 Hz: target = stand pose + α × action × 0.25, α ramping 1/6 … 5/6 over the first 5 steps (0.1 s), then 1. Same after every R2 resume. | hold 0 |
 
 The policy controls only the 12 leg joints. Nothing sends arm targets in this setup, so the
 waist and arms stay at 0 the whole time.
@@ -156,7 +156,8 @@ runs the policy at 50 Hz. They talk over LCM, which stays on the robot.
 - `g1_control.cpp`: reads the remote in debug mode, latched e-stop, switches off Unitree's
   built-in controller at start-up, `--dry-run`.
 - `deployment_runner.py`: stand-up step reaches the intended pose (upstream added the default
-  leg angles twice); holds the stand pose while waiting for R2; fall check no longer crashes.
+  leg angles twice); holds the stand pose while waiting for R2; fall check no longer crashes;
+  blends the policy in over 0.1 s after each policy start (softer handoff, see Poses).
 - NumPy 1.24+ support, default policy path, LCM kept local (`ttl=0`).
 - Added `unitree_sdk2/example/wireless_controller/advanced_gamepad.hpp`, which upstream
   includes but never shipped.

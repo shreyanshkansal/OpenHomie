@@ -109,11 +109,14 @@ class LCMAgent():
         return self.get_obs()
 
 
-    def step(self, actions, hard_reset=False):
+    def step(self, actions, hard_reset=False, blend=1.0):
+        """blend (0..1) scales the policy's delta sent to the motors:
+        target = default pose + blend * 0.25 * action. The policy's observation still gets its
+        own unscaled action as the last action."""
         clip_actions = 100.
         self.last_actions = self.actions[:]
         self.actions = torch.clip(actions[0:1, :], -clip_actions, clip_actions)
-        self.publish_action(self.actions, hard_reset=hard_reset)
+        self.publish_action(self.actions * blend, hard_reset=hard_reset)
         time.sleep(max(self.dt - (time.time() - self.time), 0))
         if self.timestep % 100 == 0: print(f'frq: {1 / (time.time() - self.time)} Hz');
         self.time = time.time()
