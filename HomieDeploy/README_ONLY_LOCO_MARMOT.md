@@ -6,6 +6,9 @@ standard Unitree remote. Walking and standing only: no exoskeleton cockpit, peda
 The robot must hang **fully on the gantry** whenever the controller starts or stops.
 Open two terminals and SSH into the robot in each: `ssh g1-wifi` (Wi-Fi) or `ssh g1` (cable).
 
+At login the robot asks `ros:foxy(1) noetic(2) ?`. Press **Ctrl+C** to skip it: this deployment
+doesn't use ROS.
+
 ## 1. Dry run
 
 Do this first. It checks the remote, sensors and messaging without sending any motor commands,
