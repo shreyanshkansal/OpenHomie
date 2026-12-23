@@ -97,9 +97,6 @@ restart `g1_control` to recover.
 
 ## Known issues
 
-- **Deep stand-up crouch.** R2's stand-up step adds the default leg angles twice (from upstream
-  `calibrate()` in `deployment_runner.py`), so the robot crouches deeper than intended and jolts
-  slightly when the policy takes over.
 - **Weak turning.** The deploy code scales the turn command by 0.25; training used 0.5.
 
 ## Setup reference
@@ -122,7 +119,8 @@ runs the policy at 50 Hz. They talk over LCM, which stays on the robot.
 - Joystick sticks drive the robot; height fixed at 0.74 m (`cheetah_state_estimator.py`).
 - `g1_control.cpp`: reads the remote in debug mode, latched e-stop, switches off Unitree's
   built-in controller at start-up, `--dry-run`.
-- `deployment_runner.py`: holds the stand pose while waiting for R2; fall check no longer crashes.
+- `deployment_runner.py`: stand-up step reaches the intended pose (upstream added the default
+  leg angles twice); holds the stand pose while waiting for R2; fall check no longer crashes.
 - NumPy 1.24+ support, default policy path, LCM kept local (`ttl=0`).
 - Added `unitree_sdk2/example/wireless_controller/advanced_gamepad.hpp`, which upstream
   includes but never shipped.
