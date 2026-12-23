@@ -74,7 +74,10 @@ class DeploymentRunner:
                     next_target = target
                     action_scale = 0.25
 
-                    next_target = next_target / action_scale
+                    # target is an absolute joint angle, but step() treats its input like a
+                    # policy action: angle = action * 0.25 + default pose. Subtract the default
+                    # pose (= final_goal) so it isn't added twice.
+                    next_target = (next_target - final_goal) / action_scale
                     cal_action[:, 0:12] = next_target
                     agent.step(torch.from_numpy(cal_action))
                     agent.get_obs()
