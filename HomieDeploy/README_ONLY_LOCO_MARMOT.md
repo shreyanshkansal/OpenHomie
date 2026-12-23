@@ -6,6 +6,9 @@ standard Unitree remote. Walking and standing only: no exoskeleton cockpit, peda
 The robot must hang **fully on the gantry** whenever the controller starts or stops.
 Open two terminals and SSH into the robot in each: `ssh g1-wifi` (Wi-Fi) or `ssh g1` (cable).
 
+At login the robot asks `ros:foxy(1) noetic(2) ?`. Press **Ctrl+C** to skip it: this deployment
+doesn't use ROS.
+
 ## 1. Dry run
 
 Do this first. It checks the remote, sensors and messaging without sending any motor commands,
@@ -24,8 +27,10 @@ cd ~/OpenHomie/HomieDeploy/unitree_sdk2/build/bin && ./g1_control eth0 --dry-run
 cd ~/OpenHomie/HomieDeploy/g1_gym_deploy && source ../../.venv/bin/activate && python scripts/deploy_policy.py
 ```
 
-1. Terminal 1 prints `First command received`.
-2. Press R2 twice. Terminal 2 prints `Starting pose calibrated`, then streams observations.
+1. Terminal 2 prints `[Press R2 to calibrate]`. The policy script only reads the robot until R2,
+   so terminal 1 prints nothing yet.
+2. Press R2 twice. After the first R2, terminal 1 prints `First command received` and terminal 2
+   prints `Starting pose calibrated`. After the second, terminal 2 streams observations.
 3. Move the sticks and watch the `commands:` line in terminal 2 change.
 4. Press Select. Terminal 1 prints `*** E-STOP ...`.
 5. Ctrl+C in both terminals.
@@ -53,8 +58,9 @@ Leave it running.
 cd ~/OpenHomie/HomieDeploy/g1_gym_deploy && source ../../.venv/bin/activate && python scripts/deploy_policy.py
 ```
 
-1. Wait for `[Press R2 to calibrate]`. Terminal 1 prints `First command received`.
-2. **R2**: the legs bend into the standing crouch.
+1. Wait for `[Press R2 to calibrate]`. Until R2 the policy script only reads the robot, and
+   `g1_control` keeps holding the zero pose by itself.
+2. **R2**: the legs bend into the standing crouch, and terminal 1 prints `First command received`.
 3. Lower the gantry until both feet are flat. Keep the harness ready.
 4. **R2**: the policy takes over. Let it stand, then use the sticks gently.
 
@@ -91,13 +97,43 @@ restart `g1_control` to recover.
 |---|---|
 | Motors shake as soon as `g1_control` starts | Unitree's built-in controller is still on. Press L2+B, restart `g1_control`, answer `y`. Don't use `--skip-mode-check`. |
 | `FAILED to switch off the built-in controller` | Use the remote: L1+A, L2+R2, L2+A, L2+B. Or reboot the robot. |
-| No `First command received` in terminal 1 | Run the `ip route` line, then restart both programs. |
+| No `First command received` in terminal 1 after the first R2 | Run the `ip route` line, then restart both programs. |
 | `ModuleNotFoundError: No module named 'utils'` | Run the policy from `~/OpenHomie/HomieDeploy/g1_gym_deploy` with `.venv` activated. |
 | `ssh g1-wifi` fails | See [G1_WIRELESS_SSH.md](G1_WIRELESS_SSH.md), or use the cable and `ssh g1`. |
 
 ## Known issues
 
 - **Weak turning.** The deploy code scales the turn command by 0.25; training used 0.5.
+
+## Poses and joint control
+
+Every joint is under PD position control from the moment `g1_control` takes over:
+torque = Kp × (target − angle) − Kd × velocity, with the same Kp/Kd in every phase. The targets
+are **absolute joint angles**, not deltas. Only the targets change between phases:
+
+| Phase | Legs | Waist and arms |
+|---|---|---|
+| `g1_control` start, first 3 s | glide from the current angles to the zero pose | same |
+| Before the first R2 | hold the zero pose (`g1_control` alone; the policy script only reads) | hold 0 |
+| First R2 (`calibrate()`) | step to the stand pose, at most 0.05 rad every 0.05 s, then hold it | hold 0 |
+| Second R2 | policy at 50 Hz: target = stand pose + α × action × 0.25, α ramping 1/6 … 5/6 over the first 5 steps (0.1 s), then 1. Same after every R2 resume. | hold 0 |
+
+The policy controls only the 12 leg joints. Nothing sends arm targets in this setup, so the
+waist and arms stay at 0 the whole time.
+
+**Zero pose (Unitree's reference, set by `g1_control`):** every joint at 0 rad. Legs straight,
+knees locked. Note that elbow = 0 rad is *not* a straight arm: the elbow is bent about 90°, so
+the forearms point forward and the arms look raised.
+
+**Stand pose (HOMIE's default pose, set by the first R2):** the slight crouch the policy was
+trained from. Only three joints per leg differ from the zero pose:
+
+| Joint (each leg) | Zero pose | Stand pose |
+|---|---|---|
+| Hip pitch | 0 | −0.1 rad (≈ −6°) |
+| Knee | 0 (straight) | 0.3 rad (≈ 17°) |
+| Ankle pitch | 0 | −0.2 rad (≈ −11°) |
+| Hip roll, hip yaw, ankle roll, waist, arms | 0 | 0 |
 
 ## Setup reference
 
@@ -120,7 +156,8 @@ runs the policy at 50 Hz. They talk over LCM, which stays on the robot.
 - `g1_control.cpp`: reads the remote in debug mode, latched e-stop, switches off Unitree's
   built-in controller at start-up, `--dry-run`.
 - `deployment_runner.py`: stand-up step reaches the intended pose (upstream added the default
-  leg angles twice); holds the stand pose while waiting for R2; fall check no longer crashes.
+  leg angles twice); holds the stand pose while waiting for R2; fall check no longer crashes;
+  blends the policy in over 0.1 s after each policy start (softer handoff, see Poses).
 - NumPy 1.24+ support, default policy path, LCM kept local (`ttl=0`).
 - Added `unitree_sdk2/example/wireless_controller/advanced_gamepad.hpp`, which upstream
   includes but never shipped.

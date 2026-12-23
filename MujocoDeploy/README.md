@@ -10,6 +10,24 @@ First install MuJoCo:
 pip install mujoco==3.2.3
 ```
 
+#### Quick Start: test `deploy.onnx` (HOMIE deploy policy)
+
+`mujoco_deploy_onnx.py` runs `HomieDeploy/deploy.onnx` with the same observations, scales and
+PD gains as the real G1 deployment. It needs the `homie` conda env (Python 3.8, `mujoco==3.2.3`,
+`onnxruntime`, `numpy`).
+
+```bash
+conda activate homie
+cd ~/Programs/OpenHomie/MujocoDeploy
+python mujoco_deploy_onnx.py                               # viewer, keyboard control
+python mujoco_deploy_onnx.py --cmd 0.5 0 0                 # fixed forward command
+python mujoco_deploy_onnx.py --push force --push-force 150 # random shoves
+python mujoco_deploy_onnx.py --headless --cmd 0.5 0 0 --duration 10
+```
+
+Keyboard (click the viewer window first): Up/Down forward/back, Left/Right turn, `,` `.` strafe,
+`/` stop, Enter push, Backspace reset. Use `--policy /path/to/policy.onnx` to test another policy.
+
 #### Parameter Description
 - `config_name`: Configuration file; default search path is `MujocoDeploy/g1.yaml`.
 

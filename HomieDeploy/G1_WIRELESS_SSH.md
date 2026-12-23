@@ -168,11 +168,63 @@ ssh g1-wifi 'ip -br addr show wlan0; ping -c 2 8.8.8.8'
 `wlan0` should show `10.42.0.2/24`, and the ping should get replies. Now unplug the Ethernet
 cable and `ssh g1-wifi` should still work.
 
+## Variant: laptop with an Intel Wi-Fi card (Legion, hotspot `legion-g1-hotspot`)
+
+The steps above were written for a MediaTek MT7925 card. The Lenovo Legion laptop has an Intel
+Wi-Fi 7 card (`iwlwifi`), which allows a hotspot next to the normal Wi-Fi only on the **same
+channel** (`iw list`: `#{ AP, ... } <= 1, ... #channels <= 1`). It also can't run a hotspot on
+5 GHz radar (DFS) channels, such as channel 100 that NUS Wi-Fi often uses. So campus Wi-Fi is
+locked to 2.4 GHz and the hotspot shares its channel (6).
+
+| What | Value |
+|---|---|
+| Laptop main Wi-Fi interface | `wlp130s0f0` |
+| Hotspot interface / MAC | `wlhs0` / `fe:9e:53:8b:06:af` |
+| udev rule | `/etc/udev/rules.d/70-legion-g1-hotspot.rules` (driver `iwlwifi`) |
+| Hotspot SSID and laptop profile | `legion-g1-hotspot` (2.4 GHz, channel 6) |
+| Robot Wi-Fi profile | `g1-join-legion-hotspot` (`10.42.0.2`, priority 60) |
+| Wired port | USB-C Ethernet adapter `enxdceae75e2eee`, profile `g1-wired` (`192.168.123.51`) |
+
+Commands used (the PSK is random; show it with
+`nmcli -s -g 802-11-wireless-security.psk con show legion-g1-hotspot`):
+
+```bash
+# laptop, sudo: hotspot interface, now and at every boot
+echo 'ACTION=="add", SUBSYSTEM=="ieee80211", DRIVERS=="iwlwifi", RUN+="/usr/sbin/iw phy %k interface add wlhs0 type __ap addr fe:9e:53:8b:06:af"' \
+  | sudo tee /etc/udev/rules.d/70-legion-g1-hotspot.rules
+sudo iw phy phy0 interface add wlhs0 type __ap addr fe:9e:53:8b:06:af
+
+# laptop: wired port on the USB-C adapter
+nmcli con add type ethernet ifname enxdceae75e2eee con-name g1-wired \
+  ipv4.method manual ipv4.addresses 192.168.123.51/24 ipv4.never-default yes ipv6.method disabled
+
+# laptop: campus Wi-Fi on 2.4 GHz; bind every saved Wi-Fi profile to the main card
+nmcli con mod NUS_Guest 802-11-wireless.band bg connection.interface-name wlp130s0f0
+
+# laptop: hotspot on the campus Wi-Fi's channel
+nmcli con add type wifi ifname wlhs0 con-name legion-g1-hotspot autoconnect yes ssid legion-g1-hotspot \
+  802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 802-11-wireless.cloned-mac-address fe:9e:53:8b:06:af \
+  wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.psk "$PSK" \
+  ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled connection.autoconnect-priority 50
+
+# robot (over the cable, sudo password 123)
+sudo nmcli con add type wifi ifname wlan0 con-name g1-join-legion-hotspot autoconnect yes ssid legion-g1-hotspot \
+  wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
+  ipv4.method manual ipv4.addresses 10.42.0.2/24 ipv4.gateway 10.42.0.1 ipv4.dns '10.42.0.1 8.8.8.8' \
+  ipv4.route-metric 600 ipv6.method ignore connection.autoconnect-priority 60 connection.autoconnect-retries 0
+```
+
+Limits: campus internet is slower on 2.4 GHz. If the laptop roams to a campus access point on
+another 2.4 GHz channel, the hotspot (fixed to channel 6) drops: reconnect campus Wi-Fi, then
+`nmcli con up legion-g1-hotspot`, or change `802-11-wireless.channel` to the new channel
+(`iw dev wlp130s0f0 info`). To undo: `sudo iw dev wlhs0 del`, remove the udev rule, and
+`nmcli con mod NUS_Guest 802-11-wireless.band ''`.
+
 ## Everyday use
 
 1. Turn on the robot. Keep the laptop on its normal Wi-Fi; the hotspot starts by itself.
-2. Wait about a minute for the robot to boot and join `marmot-g1`.
-3. `ssh g1-wifi`.
+2. Wait about a minute for the robot to boot and join `marmot-g1` (or `legion-g1-hotspot` with the Legion laptop).
+3. `ssh g1-wifi`. If it asks `ros:foxy(1) noetic(2) ?`, press Ctrl+C (we don't use ROS).
 
 ## Running the policy over Wi-Fi
 
